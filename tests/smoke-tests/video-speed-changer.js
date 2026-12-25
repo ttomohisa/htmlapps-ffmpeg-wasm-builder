@@ -130,7 +130,7 @@ const runRate = async (rate, options = {}) => {
   const duration = await durationOf(output);
   assertDuration(sourceDuration, rate, duration, label);
   append("case=" + label + " duration=" + duration.toFixed(3));
-  return { bytes: output, duration, label, progressUpdates };
+  return { bytes: output, duration, rate, label, progressUpdates };
 };
 
 append("case=inspect start");
@@ -154,6 +154,43 @@ const fastReport = BrowserFFmpeg.decodeJsonOutput(fastResult, "/inspect-fast.jso
 if (!fastReport?.video?.width || !fastReport?.audio) throw new Error("Fast audio inspection failed.");
 append("case=inspect-fast ok");
 
+// A valid sample count or the audio track's duration can hide an MP4 edit
+// that ends at the last video PTS. Compare the video track to its own input.
+const checkVideoTiming = (source, output, rate, label) => {
+  const original = TimingReaders.readMp4(source).video;
+  const { video, movieTimescale } = TimingReaders.readMp4(output);
+  const sortedPts = track => track.pts.slice().sort((a, b) => a - b);
+  const before = sortedPts(original), after = sortedPts(video);
+  const sourceTick = 1 / original.timescale, targetTick = 1 / video.timescale;
+  const expected = original.duration * sourceTick / rate;
+  const tolerance = sourceTick + targetTick + 1e-9;
+  if (video.sampleCount !== original.sampleCount || !video.durations.every(duration => duration > 0))
+    throw new Error(label + ": missing video frame or nonpositive sample duration");
+  for (let i = 0; i < after.length; ++i) {
+    const pts = (after[i] - after[0]) * targetTick;
+    if (Math.abs(pts - (before[i] - before[0]) * sourceTick / rate) > tolerance)
+      throw new Error(label + ": unexpected presentation time at frame " + i);
+  }
+  const edit = video.editPresentationEnd;
+  if (!edit || video.edits.length !== 1 || video.edits[0].mediaTime !== after[0])
+    throw new Error(label + ": unexpected video edit list");
+  const end = edit.numerator / edit.denominator;
+  if (end <= after.at(-1) || Math.abs((end - after[0]) * targetTick - expected) > tolerance + 1 / movieTimescale)
+    throw new Error(label + ": truncated or extended video edit");
+  append("case=timing-" + label + " ok frames=" + after.length);
+};
+
+for (const [name, rate] of [["cfr", 2], ["cfr", 1.33], ["cfr", 0.25], ["single", 4], ["vfrTail", 1], ["vfrTail", 1.5]]) {
+  const bytes = timingFixtures[name];
+  const source = TimingReaders.readMp4(bytes).video;
+  const result = await runRate(rate, {
+    inputFile: new File([bytes], name + ".mp4", { type: "video/mp4" }),
+    sourceDuration: source.duration / source.timescale,
+    expectAudio: false,
+    labelSuffix: name
+  });
+  checkVideoTiming(bytes, result.bytes, rate, result.label);
+}
 
 if (speedEdgeFixture) {
   append("case=offset-sar start");
@@ -231,6 +268,8 @@ const shiftedResults = [];
 for (const rate of [0.25, 1.5, 4.0]) shiftedResults.push(await runRate(rate, { preservePitch: false }));
 const silentResults = [];
 for (const rate of [0.25, 2.0, 4.0]) silentResults.push(await runRate(rate, { noAudio: true }));
+for (const result of [...preserveResults, ...shiftedResults, ...silentResults])
+  checkVideoTiming(input, result.bytes, result.rate, result.label);
 const silent = silentResults[1];
 const silentSource = new File([silent.bytes], "silent-input.mp4", { type: "video/mp4" });
 const silentSourceResult = await runRate(1.25, {

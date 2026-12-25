@@ -9,6 +9,10 @@
 
 Browser apps use `BrowserFFmpeg.videoAudioExtractorInspectArgs(...)` and `BrowserFFmpeg.videoAudioExtractorCopyArgs(...)`. The smoke test also keeps MKV multi-audio metadata/selection, MPEG-TS AAC -> M4A, and video-only coverage. AC-3, E-AC-3, and PCM/WAV remain deferred until dedicated browser compatibility cases are added.
 
+## v1.10.9 Video Speed Changer
+
+Both ST and MT now keep the last video frame visible in MP4 playback. The [speed profile](profiles/video-speed-changer/README.md) checks video timing separately from audio, including a variable-rate clip with a distinct final interval.
+
 ## v1.10.8 Lossless Video Cutter packet fix
 
 The lossless-video-cutter runner keeps the reordered H.264 reference frames

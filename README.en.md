@@ -32,6 +32,10 @@ The Filter Builder runner exposes `BrowserFFmpeg.ffmpegFilterBuilderArgs(...)` a
 
 For embedded MT use, `BrowserFFmpeg.loadEmbedded(...)` accepts `threading: "multi-thread"`. Emscripten 6.x reuses the generated main JS as its pthread Worker program, so the runtime passes the Blob-hosted `ffmpeg.js` through `mainScriptUrlOrBlob` and refuses MT startup when cross-origin isolation is unavailable.
 
+## v1.10.9 Video Speed Changer
+
+Both ST and MT now keep the last video frame visible in MP4 playback. The [speed profile](profiles/video-speed-changer/README.md) checks video timing separately from audio, including a variable-rate clip with a distinct final interval.
+
 ## v1.10.8 Lossless Video Cutter
 
 Addresses truncated trailing H.264 B-frame and AAC packets by respecting

@@ -52,7 +52,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
       if [[ "$PROFILE" == "video-compressor" || "$PROFILE" == "video-to-gif" || "$PROFILE" == "video-to-webp" ]]; then
         cat /workspace/tests/timing-readers.js /workspace/tests/timing-regressions.js >> "$OUTPUT"
         printf '\n' >> "$OUTPUT"
-      elif [[ "$PROFILE" == "lossless-video-cutter" ]]; then
+      elif [[ "$PROFILE" == "lossless-video-cutter" || "$PROFILE" == "video-speed-changer" ]]; then
         cat /workspace/tests/timing-readers.js >> "$OUTPUT"
         printf '\n' >> "$OUTPUT"
       elif [[ "$PROFILE" == "ffmpeg-filter-builder" ]]; then
@@ -65,6 +65,15 @@ while IFS= read -r line || [[ -n "$line" ]]; do
         printf 'const timingFixtures = {};\n' >> "$OUTPUT"
         for name in cfr vfr single; do
           printf 'timingFixtures.%s = Uint8Array.from(atob("' "$name" >> "$OUTPUT"
+          base64_one_line "/workspace/tests/fixtures/timing-$name.mp4" >> "$OUTPUT"
+          printf '"), c => c.charCodeAt(0));\n' >> "$OUTPUT"
+        done
+      elif [[ "$PROFILE" == "video-speed-changer" ]]; then
+        printf 'const timingFixtures = {};\n' >> "$OUTPUT"
+        for name in cfr single filter-vfr-tail; do
+          key="$name"
+          [[ "$name" != "filter-vfr-tail" ]] || key="vfrTail"
+          printf 'timingFixtures.%s = Uint8Array.from(atob("' "$key" >> "$OUTPUT"
           base64_one_line "/workspace/tests/fixtures/timing-$name.mp4" >> "$OUTPUT"
           printf '"), c => c.charCodeAt(0));\n' >> "$OUTPUT"
         done
