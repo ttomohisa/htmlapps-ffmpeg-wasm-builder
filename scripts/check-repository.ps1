@@ -294,12 +294,15 @@ Require-Text $speedRunner "--rate" "Video Speed Changer runner must expose a bou
 Require-Text $runtime "videoSpeedChangerArgs" "Browser runtime must expose Video Speed Changer helper."
 $speedRunnerText = [IO.File]::ReadAllText($speedRunner)
 if ($speedRunnerText -match 'pthread_(create|join|mutex|cond)') { throw "Video Speed Changer runner must not call pthread APIs." }
-Require-Text $speedRunner '#define RUNNER_VERSION "1.10.7"' "Video Speed Changer runner must identify its explicit ST/MT contract."
+Require-Text $speedRunner '#define RUNNER_VERSION "1.10.9"' "Video Speed Changer runner must identify its explicit ST/MT contract."
 Require-Text $speedRunner "setpts=(PTS-" "Video Speed Changer runner must normalize video timestamps."
 Require-Text $speedRunner "asetpts=(PTS-" "Video Speed Changer runner must normalize audio timestamps."
 Require-Text $speedProfile "--enable-filter=asetpts" "Video Speed Changer must enable asetpts."
 Require-Text $speedRunner "stream->enc_ctx->time_base = input_stream->time_base" "Video Speed Changer must preserve a high-resolution input time base when available."
-Require-Text $speedRunner "frame_rate = av_mul_q(source_frame_rate, speed_q)" "Video Speed Changer must scale encoder frame rate with playback rate to avoid duplicate PTS."
+Require-Text $speedRunner "av_mul_q(source_frame_rate, speed_q)" "Video Speed Changer must scale the original frame rate with playback rate."
+Require-Text $speedRunner "AV_CODEC_FLAG_FRAME_DURATION" "Video Speed Changer must pass scaled frame durations through the encoder."
+Require-Text $speedSmoke "video.editPresentationEnd" "Verify the actual MP4 video edit, independently of audio duration."
+Require-Text $speedSmoke "video.durations.every(duration => duration > 0)" "Reject zero-length samples, including the final one."
 Require-Text $runtime "Recent FFmpeg log" "Browser runtime must preserve recent FFmpeg logs on runner failure."
 Require-Text $runtime "options.signal" "Browser runtime must accept AbortSignal for cancellable runs."
 Require-Text $runtime "activeRuns" "Browser runtime dispose must terminate active runs."
@@ -595,7 +598,7 @@ Require-Text $readme "ffmpeg-filter-builder" "Japanese README must document the 
 Require-Text $readmeEn "ffmpeg-filter-builder" "English README must document the FFmpeg Filter Builder profile."
 
 $versionsText = [IO.File]::ReadAllText($versions)
-if ($versionsText -notmatch '(?m)^BUILDER_VERSION=1\.10\.8$') { throw "Builder version must be 1.10.8." }
+if ($versionsText -notmatch '(?m)^BUILDER_VERSION=1\.10\.9$') { throw "Builder version must be 1.10.9." }
 foreach ($requiredPin in @(
   'EMSDK_VERSION', 'EMSCRIPTEN_REPOSITORY', 'EMSCRIPTEN_REF', 'EMSCRIPTEN_COMMIT',
   'FFMPEG_REPOSITORY', 'FFMPEG_REF', 'FFMPEG_COMMIT',

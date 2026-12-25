@@ -56,7 +56,7 @@
 #include <libavutil/rational.h>
 
 #define PROGRESS_PREFIX "__FFMPEG_WASM_PROGRESS__"
-#define RUNNER_VERSION "1.10.7"
+#define RUNNER_VERSION "1.10.9"
 
 #ifndef FFMPEG_WASM_PTHREADS
 #define FFMPEG_WASM_PTHREADS 0
@@ -104,6 +104,7 @@ typedef struct StreamContext {
     AVFilterGraph *filter_graph;
     AVFilterContext *buffersrc_ctx;
     AVFilterContext *buffersink_ctx;
+    AVRational video_duration_scale;
     int has_display_matrix;
     int32_t display_matrix[9];
     double display_rotation_degrees;
@@ -509,6 +510,20 @@ static const char *vp9_lag_in_frames_for_speed(const RunnerOptions *options)
     return "8";
 }
 
+/* B-frame reordering can put a short, earlier frame last in decode order.
+ * With uneven intervals the MP4 media duration can then end before the
+ * final presentation, even when the edit list is correct. Only reorder
+ * when the source reports a consistent cadence, or fps sets one. */
+static int has_regular_video_timing(const AVStream *stream)
+{
+    const AVRational rate = stream->avg_frame_rate;
+    if (rate.num <= 0 || rate.den <= 0 || av_cmp_q(rate, stream->r_frame_rate) != 0)
+        return 0;
+    if (stream->nb_frames <= 0 || stream->duration <= 0)
+        return 0;
+    return av_rescale_q(stream->nb_frames, av_inv_q(rate), stream->time_base) == stream->duration;
+}
+
 static int setup_video_output(RunnerContext *ctx)
 {
     StreamContext *stream = &ctx->video;
@@ -558,7 +573,8 @@ static int setup_video_output(RunnerContext *ctx)
      * do not collapse distinct timestamps during encoder rescaling.
      */
     speed_q = av_d2q(ctx->options.playback_rate, 1000000);
-    frame_rate = av_mul_q(source_frame_rate, speed_q);
+    /* An explicit fps filter follows setpts and establishes its own cadence. */
+    frame_rate = ctx->options.fps > 0.0 ? source_frame_rate : av_mul_q(source_frame_rate, speed_q);
     if (frame_rate.num <= 0 || frame_rate.den <= 0)
         frame_rate = source_frame_rate;
 
@@ -567,6 +583,8 @@ static int setup_video_output(RunnerContext *ctx)
     stream->enc_ctx->height = height;
     stream->enc_ctx->pix_fmt = AV_PIX_FMT_YUV420P;
     stream->enc_ctx->framerate = frame_rate;
+    stream->enc_ctx->flags |= AV_CODEC_FLAG_FRAME_DURATION;
+    stream->video_duration_scale = ctx->options.fps > 0.0 ? (AVRational){1, 1} : av_inv_q(speed_q);
     /*
      * Keep a high-resolution source time base whenever possible. setpts keeps
      * the filter-link time base, so rescaling its fractional-speed timestamps
@@ -588,7 +606,8 @@ static int setup_video_output(RunnerContext *ctx)
         source_sar = av_inv_q(source_sar);
     stream->enc_ctx->sample_aspect_ratio = source_sar;
     stream->enc_ctx->gop_size = FFMAX(12, (int)av_q2d(frame_rate) * 2);
-    stream->enc_ctx->max_b_frames = use_vp9 ? 0 : 2;
+    stream->enc_ctx->max_b_frames =
+        !use_vp9 && (ctx->options.fps > 0.0 || has_regular_video_timing(input_stream)) ? 2 : 0;
     stream->enc_ctx->thread_count = FFMPEG_WASM_PTHREADS ? FFMPEG_WASM_ENCODER_THREAD_COUNT : 1;
     stream->enc_ctx->thread_type = FFMPEG_WASM_PTHREADS ? FF_THREAD_FRAME : 0;
 
@@ -1017,6 +1036,19 @@ static int encode_write_frame(RunnerContext *ctx, StreamContext *stream, int flu
     av_packet_unref(stream->enc_pkt);
     if (frame && frame->pts != AV_NOPTS_VALUE)
         frame->pts = av_rescale_q(frame->pts, frame->time_base, stream->enc_ctx->time_base);
+    if (frame && stream->type == AVMEDIA_TYPE_VIDEO) {
+        /* setpts moves PTS without scaling duration. Supply the matching
+         * interval before x264 reorders frames so the MP4 edit covers the
+         * final presentation, including a distinct VFR tail. Only estimate
+         * from the output cadence when the source has no duration. */
+        const AVRational encoder_tb = stream->enc_ctx->time_base;
+        const AVRational duration_tb = av_mul_q(frame->time_base, stream->video_duration_scale);
+        int64_t duration = frame->duration > 0
+            ? av_rescale_q(frame->duration, duration_tb, encoder_tb)
+            : av_rescale_q(1, av_inv_q(stream->enc_ctx->framerate), encoder_tb);
+        frame->duration = FFMAX(duration, 1);
+        frame->time_base = encoder_tb;
+    }
 
     ret = avcodec_send_frame(stream->enc_ctx, frame);
     if (ret < 0)

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.10.9
+
+- Keep the final video frame in the MP4 playback range after speed changes. Preserve per-frame durations through x264 reordering on ST and MT.
+- Avoid reordering for variable or uncertain cadence. Check sample intervals, presentation timestamps, MP4 edit coverage and browser duration using the app preset in both builds, including single-frame input and a variable-rate tail.
+
 ## 1.10.6 - unreleased
 
 - Add explicit Video Speed Changer single-thread and multi-thread cores with the existing public-libav speed/audio/inspect API.
