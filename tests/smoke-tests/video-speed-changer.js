@@ -94,7 +94,7 @@ const runRate = async (rate, options = {}) => {
         input: "/workerfs/input.mp4",
         output: "/output.mp4",
         rate,
-        encoderSpeed: "fastest",
+        encoderSpeed: options.encoderSpeed ?? "fastest",
         crf: 30,
         audioBitrateKbps: 32,
         preservePitch,
@@ -177,6 +177,8 @@ const checkVideoTiming = (source, output, rate, label) => {
   const end = edit.numerator / edit.denominator;
   if (end <= after.at(-1) || Math.abs((end - after[0]) * targetTick - expected) > tolerance + 1 / movieTimescale)
     throw new Error(label + ": truncated or extended video edit");
+  if (Math.abs(video.duration * targetTick - expected) > tolerance + 1 / movieTimescale)
+    throw new Error(label + ": media duration differs from video presentation");
   append("case=timing-" + label + " ok frames=" + after.length);
 };
 
@@ -186,10 +188,13 @@ for (const [name, rate] of [["cfr", 2], ["cfr", 1.33], ["cfr", 0.25], ["single",
   const result = await runRate(rate, {
     inputFile: new File([bytes], name + ".mp4", { type: "video/mp4" }),
     sourceDuration: source.duration / source.timescale,
+    encoderSpeed: "fast", // same x264 preset as the distributed app
     expectAudio: false,
     labelSuffix: name
   });
   checkVideoTiming(bytes, result.bytes, rate, result.label);
+  if (Math.abs(result.duration - source.duration / source.timescale / rate) > 0.003)
+    throw new Error(result.label + ": browser duration differs from video presentation");
 }
 
 if (speedEdgeFixture) {

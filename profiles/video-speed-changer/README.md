@@ -3,7 +3,8 @@
 Compact public-libav profile for Browser Kitty Video Speed Changer.
 
 - Changes video timestamps with `setpts`. Scales each input duration by the reciprocal of the playback rate before H.264 encoding. A final explicit `--fps` filter supplies its own cadence. Missing durations fall back to the nominal output frame rate, with a one-tick minimum.
-- Tests both runtimes against the video sample intervals and MP4 edit list for constant, variable and single-frame sources. The audio track can end at a different time.
+- Keeps B-frames for known regular cadence. Encodes variable or uncertain cadence in presentation order so decode timing cannot shorten the video track. These files may be larger.
+- Tests both runtimes with the app's fast preset against the video sample intervals, track duration, MP4 edit list and browser metadata for constant, variable and single-frame sources. The audio track can end at a different time.
 - Changes audio tempo with `atempo` when preserving pitch.
 - Uses `asetrate` + `aresample` when pitch should change together with speed.
 - Can drop the audio stream entirely.

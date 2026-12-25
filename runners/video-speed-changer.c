@@ -510,6 +510,20 @@ static const char *vp9_lag_in_frames_for_speed(const RunnerOptions *options)
     return "8";
 }
 
+/* B-frame reordering can put a short, earlier frame last in decode order.
+ * With uneven intervals the MP4 media duration can then end before the
+ * final presentation, even when the edit list is correct. Only reorder
+ * when the source reports a consistent cadence, or fps sets one. */
+static int has_regular_video_timing(const AVStream *stream)
+{
+    const AVRational rate = stream->avg_frame_rate;
+    if (rate.num <= 0 || rate.den <= 0 || av_cmp_q(rate, stream->r_frame_rate) != 0)
+        return 0;
+    if (stream->nb_frames <= 0 || stream->duration <= 0)
+        return 0;
+    return av_rescale_q(stream->nb_frames, av_inv_q(rate), stream->time_base) == stream->duration;
+}
+
 static int setup_video_output(RunnerContext *ctx)
 {
     StreamContext *stream = &ctx->video;
@@ -592,7 +606,8 @@ static int setup_video_output(RunnerContext *ctx)
         source_sar = av_inv_q(source_sar);
     stream->enc_ctx->sample_aspect_ratio = source_sar;
     stream->enc_ctx->gop_size = FFMAX(12, (int)av_q2d(frame_rate) * 2);
-    stream->enc_ctx->max_b_frames = use_vp9 ? 0 : 2;
+    stream->enc_ctx->max_b_frames =
+        !use_vp9 && (ctx->options.fps > 0.0 || has_regular_video_timing(input_stream)) ? 2 : 0;
     stream->enc_ctx->thread_count = FFMPEG_WASM_PTHREADS ? FFMPEG_WASM_ENCODER_THREAD_COUNT : 1;
     stream->enc_ctx->thread_type = FFMPEG_WASM_PTHREADS ? FF_THREAD_FRAME : 0;
 
