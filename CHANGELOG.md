@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.10.10
+
+- Fix Video Contact Sheet sampling for MPEG-TS (including delayed final H.264 frames) and finite recordings without duration metadata, including MediaRecorder VP8 WebM. Preserve seeking for ordinary indexed files.
+- Render reflected display matrices correctly, including quarter-turns combined with a flip. Expose the display-space horizontal reflection as an additive metadata field. Add real Worker/WASM regressions; other profiles and toolchain pins are unchanged.
+
 ## 1.10.9
 
 - Keep the final video frame in the MP4 playback range after speed changes. Preserve per-frame durations through x264 reordering on ST and MT.

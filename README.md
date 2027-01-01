@@ -3,6 +3,8 @@
 > Builder 1.10.3 adds explicit Video Compressor ST/MT runtimes with MP4 and WebM output. The existing Compressor release filename remains the portable ST alias. See [Compressor threading](profiles/video-compressor/README.md#threading-variants-builder-1103).
 
 
+Video Contact Sheet は MPEG-TS と長さが記録されていない WebM 録画にも対応します。表示行列に左右反転がある動画は、反転を反映したサムネイルを出力します。
+
 ## Video Audio Extractor Phase 4 MP3 / LAME
 
 `video-audio-extractor` keeps stream copy plus AAC/M4A and PCM16/WAV conversion, and Phase 4 adds MP3 encoding through pinned LAME 4.0 / libmp3lame. MP3 supports 128 / 192 / 256 / 320 kbps and mono/stereo output. Input continues to use WORKERFS. LAME is built only for this profile and does not enter the other Wasm cores.

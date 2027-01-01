@@ -17,3 +17,5 @@ Dockerfile text eol=lf
 
 # Test media is binary.
 *.mp4 binary
+tests/fixtures/*.ts binary
+*.webm binary

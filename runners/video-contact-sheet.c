@@ -35,7 +35,7 @@
 #include "video-contact-sheet-partition.h"
 
 #define PROGRESS_PREFIX "__FFMPEG_WASM_PROGRESS__"
-#define RUNNER_VERSION "1.6.0"
+#define RUNNER_VERSION "1.6.1"
 #define DEFAULT_COUNT 12
 #define DEFAULT_THUMB_SIZE 320
 #define MIN_THUMB_SIZE 96
@@ -59,6 +59,7 @@ typedef struct SheetGeometry {
     int columns;
     int rows;
     int rotation;
+    int mirrored;
     int cell_width;
     int cell_height;
     int prescale_width;
@@ -203,19 +204,28 @@ static const AVPacketSideData *codec_side_data(const AVCodecParameters *par,
     return av_packet_side_data_get(par->coded_side_data, par->nb_coded_side_data, type);
 }
 
-static int normalized_quarter_rotation(const AVCodecParameters *par)
+static int normalized_quarter_rotation(const AVCodecParameters *par, int *mirrored)
 {
     const AVPacketSideData *side = codec_side_data(par, AV_PKT_DATA_DISPLAYMATRIX);
+    const int32_t *m;
     double angle;
     int quarter;
     int rotation;
 
+    *mirrored = 0;
     if (!side || side->size < 9 * sizeof(int32_t))
         return 0;
-    angle = av_display_rotation_get((const int32_t *)side->data);
+    m = (const int32_t *)side->data;
+    angle = av_display_rotation_get(m);
     if (!isfinite(angle))
         return 0;
 
+    /* Factor the 2-D linear transform into a quarter-turn followed by a
+     * horizontal reflection in display coordinates. A negative determinant
+     * reverses handedness; av_display_rotation_get alone loses that bit. */
+    *mirrored = (double)m[0] * m[4] < (double)m[1] * m[3];
+    if (*mirrored)
+        angle = 180.0 - angle;
     quarter = (int)llround(angle / 90.0);
     rotation = (quarter * 90) % 360;
     if (rotation < 0) rotation += 360;
@@ -246,6 +256,7 @@ static int compute_geometry(const RunnerOptions *options,
     double display_height;
     double aspect;
     int rotation;
+    int mirrored;
     int cell_w;
     int cell_h;
     int64_t sheet_w;
@@ -254,7 +265,7 @@ static int compute_geometry(const RunnerOptions *options,
     if (!par || par->width <= 0 || par->height <= 0)
         return AVERROR(EINVAL);
 
-    rotation = normalized_quarter_rotation(par);
+    rotation = normalized_quarter_rotation(par, &mirrored);
     sar = effective_sample_aspect_ratio(stream);
     encoded_width = (double)par->width * sar;
     encoded_height = (double)par->height;
@@ -284,6 +295,7 @@ static int compute_geometry(const RunnerOptions *options,
     geometry->columns = options->columns;
     geometry->rows = (options->count + options->columns - 1) / options->columns;
     geometry->rotation = rotation;
+    geometry->mirrored = mirrored;
     geometry->cell_width = cell_w;
     geometry->cell_height = cell_h;
     if (rotation == 90 || rotation == 270) {
@@ -322,6 +334,72 @@ static int64_t video_duration_us(const AVFormatContext *format, const AVStream *
 static int64_t stream_start_ts(const AVStream *stream)
 {
     return stream->start_time != AV_NOPTS_VALUE ? stream->start_time : 0;
+}
+
+/* Finite local recordings (notably MediaRecorder WebM) need not store a
+ * Duration element. Walk only selected video packets; keep constant space
+ * and leave the original demuxer's buffered beginning intact for decoding. */
+static int scan_packet_timeline(const char *path, int index, int64_t *start, int64_t *duration)
+{
+    AVFormatContext *scan = NULL;
+    AVPacket *pkt = NULL;
+    AVStream *stream;
+    int64_t first = INT64_MAX, last = AV_NOPTS_VALUE, previous = AV_NOPTS_VALUE;
+    int64_t last_duration = 0, end = AV_NOPTS_VALUE, ts, span;
+    int ret = avformat_open_input(&scan, path, NULL, NULL);
+    if (ret < 0)
+        return ret;
+    ret = avformat_find_stream_info(scan, NULL);
+    if (ret < 0)
+        goto done;
+    if (index < 0 || (unsigned)index >= scan->nb_streams) {
+        ret = AVERROR_STREAM_NOT_FOUND;
+        goto done;
+    }
+    stream = scan->streams[index];
+    pkt = av_packet_alloc();
+    if (!pkt) {
+        ret = AVERROR(ENOMEM);
+        goto done;
+    }
+    while ((ret = av_read_frame(scan, pkt)) >= 0) {
+        ts = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
+        if (pkt->stream_index == index && ts != AV_NOPTS_VALUE) {
+            first = FFMIN(first, ts);
+            if (ts > last) {
+                previous = last;
+                last = ts;
+                last_duration = pkt->duration;
+            } else if (ts < last && ts > previous) {
+                previous = ts;
+            }
+            if (pkt->duration > 0)
+                end = FFMAX(end, av_sat_add64(ts, pkt->duration));
+        }
+        av_packet_unref(pkt);
+    }
+    if (ret != AVERROR_EOF)
+        goto done;
+    if (last == AV_NOPTS_VALUE) {
+        ret = AVERROR_INVALIDDATA;
+        goto done;
+    }
+    if (last_duration <= 0) {
+        AVRational rate = av_guess_frame_rate(scan, stream, NULL);
+        if (previous != AV_NOPTS_VALUE)
+            last_duration = av_sat_sub64(last, previous);
+        else if (rate.num > 0 && rate.den > 0)
+            last_duration = av_rescale_q(1, av_inv_q(rate), stream->time_base);
+    }
+    end = FFMAX(end, av_sat_add64(last, FFMAX(last_duration, 1)));
+    *start = stream->start_time != AV_NOPTS_VALUE ? stream->start_time : first;
+    span = av_sat_sub64(end, *start);
+    *duration = av_rescale_q(span, stream->time_base, AV_TIME_BASE_Q);
+    ret = *duration > 0 ? 0 : AVERROR_INVALIDDATA;
+done:
+    av_packet_free(&pkt);
+    avformat_close_input(&scan);
+    return ret;
 }
 
 static int seek_to_target(AVFormatContext *format, AVStream *stream, int stream_index,
@@ -467,6 +545,49 @@ static int decode_sample(AVFormatContext *format,
     return AVERROR_EOF;
 }
 
+/* Inputs without reliable keyframe seeking (TS, unindexed recordings) are
+ * sampled in one forward decode, not restarted for each target. Keep the
+ * last displayed frame for a target inside its presentation interval at EOF. */
+static int sample_forward(AVFormatContext *format, AVCodecContext *decoder, int index,
+                          int64_t target, AVPacket *packet, AVFrame *decoded,
+                          AVFrame *last, AVFrame *output, int *draining, int64_t *actual)
+{
+    int ret;
+    while (!last->buf[0] || last->best_effort_timestamp == AV_NOPTS_VALUE ||
+           last->best_effort_timestamp < target) {
+        ret = avcodec_receive_frame(decoder, decoded);
+        if (ret == 0) {
+            av_frame_unref(last);
+            av_frame_move_ref(last, decoded);
+            if (last->best_effort_timestamp == AV_NOPTS_VALUE)
+                break;
+            continue;
+        }
+        if (ret == AVERROR_EOF)
+            break;
+        if (ret != AVERROR(EAGAIN) || *draining)
+            return ret;
+        do {
+            av_packet_unref(packet);
+            ret = av_read_frame(format, packet);
+        } while (ret >= 0 && packet->stream_index != index);
+        if (ret == AVERROR_EOF) {
+            *draining = 1;
+            ret = avcodec_send_packet(decoder, NULL);
+        } else if (ret >= 0) {
+            ret = avcodec_send_packet(decoder, packet);
+        }
+        av_packet_unref(packet);
+        if (ret < 0)
+            return ret;
+    }
+    if (!last->buf[0])
+        return AVERROR_EOF;
+    *actual = last->best_effort_timestamp;
+    av_frame_unref(output);
+    return av_frame_ref(output, last);
+}
+
 static void copy_pixel(uint8_t *dst, const uint8_t *src)
 {
     dst[0] = src[0];
@@ -496,18 +617,20 @@ static void place_rgb_tile(uint8_t *sheet,
             const uint8_t *src;
             uint8_t *dst;
 
+            int x = geometry->mirrored ? geometry->cell_width - 1 - dx : dx;
+
             if (geometry->rotation == 90) {
                 /* Positive display-matrix rotation: counter-clockwise. */
                 sx = src_w - 1 - dy;
-                sy = dx;
+                sy = x;
             } else if (geometry->rotation == 180) {
-                sx = src_w - 1 - dx;
+                sx = src_w - 1 - x;
                 sy = src_h - 1 - dy;
             } else if (geometry->rotation == 270) {
                 sx = dy;
-                sy = src_h - 1 - dx;
+                sy = src_h - 1 - x;
             } else {
-                sx = dx;
+                sx = x;
                 sy = dy;
             }
 
@@ -590,14 +713,14 @@ static int write_metadata_json(const char *path,
                                const AVFormatContext *format,
                                const AVStream *stream,
                                const SheetGeometry *geometry,
-                               int64_t duration_us,
+                               int64_t start_ts, int64_t duration_us,
                                const int64_t *target_us,
                                const int64_t *actual_ts)
 {
     FILE *out;
     int i;
     const char *codec_name = avcodec_get_name(stream->codecpar->codec_id);
-    int64_t start_ts = stream_start_ts(stream);
+
 
     if (!path)
         return 0;
@@ -609,14 +732,14 @@ static int write_metadata_json(const char *path,
             "{\"schemaVersion\":1,\"runnerVersion\":\"%s\","
             "\"format\":\"%s\",\"codec\":\"%s\","
             "\"durationSeconds\":%.6f,\"count\":%d,\"columns\":%d,\"rows\":%d,"
-            "\"rotationDegrees\":%d,\"cellWidth\":%d,\"cellHeight\":%d,"
+            "\"rotationDegrees\":%d,\"mirrored\":%s,\"cellWidth\":%d,\"cellHeight\":%d,"
             "\"sheetWidth\":%d,\"sheetHeight\":%d,",
             RUNNER_VERSION,
             format->iformat && format->iformat->name ? format->iformat->name : "",
             codec_name ? codec_name : "unknown",
             (double)duration_us / AV_TIME_BASE,
             geometry->count, geometry->columns, geometry->rows,
-            geometry->rotation, geometry->cell_width, geometry->cell_height,
+            geometry->rotation, geometry->mirrored ? "true" : "false", geometry->cell_width, geometry->cell_height,
             geometry->sheet_width, geometry->sheet_height);
 
     if (options->partition_count > 1)
@@ -630,7 +753,7 @@ static int write_metadata_json(const char *path,
         if (actual_ts[i] == AV_NOPTS_VALUE)
             actual_seconds = (double)target_us[i] / AV_TIME_BASE;
         else
-            actual_seconds = av_q2d(stream->time_base) * (double)(actual_ts[i] - start_ts);
+            actual_seconds = av_q2d(stream->time_base) * (double)av_sat_sub64(actual_ts[i], start_ts);
         if (actual_seconds < 0.0)
             actual_seconds = 0.0;
         fprintf(out,
@@ -676,6 +799,7 @@ static int run_contact_sheet(const RunnerOptions *options)
     int ret = 0;
     int i;
     int completed = 0;
+    int forward = 0, draining = 0;
     int partition_size = contact_sheet_partition_size(options->count, options->partition_index,
                                                      options->partition_count);
 
@@ -698,17 +822,22 @@ static int run_contact_sheet(const RunnerOptions *options)
     }
     video_stream = format->streams[video_index];
 
-    duration_us = video_duration_us(format, video_stream);
-    if (duration_us == AV_NOPTS_VALUE || duration_us <= 0) {
-        ret = AVERROR(EINVAL);
-        av_log(NULL, AV_LOG_ERROR, "Video duration is unavailable; evenly spaced sampling requires a known duration.\n");
-        goto end;
-    }
-
     ret = compute_geometry(options, video_stream, &geometry);
     if (ret < 0) {
         av_log(NULL, AV_LOG_ERROR, "Could not determine contact-sheet geometry.\n");
         goto end;
+    }
+
+    start_ts = stream_start_ts(video_stream);
+    forward = !strcmp(format->iformat->name, "mpegts");
+    duration_us = video_duration_us(format, video_stream);
+    if (duration_us == AV_NOPTS_VALUE || duration_us <= 0) {
+        ret = scan_packet_timeline(options->input_path, video_index, &start_ts, &duration_us);
+        if (ret < 0) {
+            av_log(NULL, AV_LOG_ERROR, "Could not measure the video duration: %s\n", av_err2str(ret));
+            goto end;
+        }
+        forward = 1;
     }
 
     decoder = avcodec_alloc_context3(codec);
@@ -764,7 +893,6 @@ static int run_contact_sheet(const RunnerOptions *options)
         goto end;
     }
 
-    start_ts = stream_start_ts(video_stream);
     printf("contact-sheet: codec=%s count=%d grid=%dx%d cell=%dx%d sheet=%dx%d rotation=%d duration=%.3f\n",
            codec->name ? codec->name : "unknown",
            geometry.count, geometry.columns, geometry.rows,
@@ -789,10 +917,14 @@ static int run_contact_sheet(const RunnerOptions *options)
         if (target_us < 0)
             target_us = 0;
         targets_us[i] = target_us;
-        target_ts = start_ts + av_rescale_q(target_us, AV_TIME_BASE_Q, video_stream->time_base);
+        target_ts = av_sat_add64(start_ts, av_rescale_q(target_us, AV_TIME_BASE_Q, video_stream->time_base));
 
-        ret = decode_sample(format, decoder, video_stream, video_index, target_ts,
-                            packet, decoded, candidate, sample, &actual_ts[i]);
+        if (forward)
+            ret = sample_forward(format, decoder, video_index, target_ts, packet, decoded,
+                                 candidate, sample, &draining, &actual_ts[i]);
+        else
+            ret = decode_sample(format, decoder, video_stream, video_index, target_ts,
+                                packet, decoded, candidate, sample, &actual_ts[i]);
         if (ret < 0) {
             av_log(NULL, AV_LOG_ERROR,
                    "Could not decode sample %d/%d at %.3f s: %s\n",
@@ -816,7 +948,7 @@ static int run_contact_sheet(const RunnerOptions *options)
         goto end;
     }
     ret = write_metadata_json(options->metadata_output_path, options, format, video_stream,
-                              &geometry, duration_us, targets_us, actual_ts);
+                              &geometry, start_ts, duration_us, targets_us, actual_ts);
     if (ret < 0) {
         av_log(NULL, AV_LOG_ERROR, "Could not write contact-sheet metadata: %s\n", av_err2str(ret));
         goto end;

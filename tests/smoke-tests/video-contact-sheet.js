@@ -25,7 +25,7 @@ let min = 255, max = 0;
 for (let i = 0; i < ppm.pixels.length; i += 97) { min = Math.min(min, ppm.pixels[i]); max = Math.max(max, ppm.pixels[i]); }
 if (max <= min) throw new Error("Contact sheet appears to contain no image variation");
 if (meta.schemaVersion !== 1) throw new Error("Unexpected metadata schema: " + meta.schemaVersion);
-if (meta.runnerVersion !== "1.6.0") throw new Error("Unexpected runner version: " + meta.runnerVersion);
+if (meta.runnerVersion !== "1.6.1") throw new Error("Unexpected runner version: " + meta.runnerVersion);
 if (meta.count !== 12 || meta.columns !== 4 || meta.rows !== 3) throw new Error("Unexpected grid metadata");
 if (meta.cellWidth !== 160 || meta.cellHeight !== 90) throw new Error("Unexpected cell dimensions");
 if (meta.sheetWidth !== 640 || meta.sheetHeight !== 270) throw new Error("Unexpected sheet dimensions");
@@ -135,5 +135,70 @@ for (const [label,extra,expected] of [
   if (!rejected) throw new Error("Runner accepted an invalid " + label);
   append("Rejected " + label + " before output allocation");
 }
+// The three finite browser-local media files exercise actual decoding through
+// WORKERFS, not a timestamp parser or a mock result.
+async function fromBytes(bytes, name, thumbSize, partitionIndex) {
+  const path = "/workerfs/" + name;
+  const opts = {input:path, output:ppmPath, metadataOutput:jsonPath, count:12, thumbSize};
+  if (partitionIndex !== undefined) Object.assign(opts, {partitionCount:2, partitionIndex});
+  const result = await runner.run({files:[{name:path,data:new Blob([bytes]),workerfs:true}],
+    outputs:[ppmPath,jsonPath],args:BrowserFFmpeg.videoContactSheetArgs(opts)});
+  return {ppm:BrowserFFmpeg.decodePpmOutput(result,ppmPath), meta:BrowserFFmpeg.decodeJsonOutput(result,jsonPath)};
+}
+for (const [key,duration,last] of [["remux",3,2.875],["encoded",3,2.875],["recorder",1.679,1.609]]) {
+  const name = key + (key === "recorder" ? ".webm" : ".ts");
+  const full = await fromBytes(contactFixtures[key], name, 96);
+  const times = full.meta.samples.map(s => s.actualSeconds);
+  if (full.meta.count !== 12 || times.length !== 12 || Math.abs(full.meta.durationSeconds-duration)>0.002 ||
+      Math.abs(times[0])>0.002 || Math.abs(times.at(-1)-last)>0.002 ||
+      times.some((t,i) => !Number.isFinite(t) || (i && t <= times[i-1])))
+    throw new Error("Frames do not span " + name + ": " + JSON.stringify(full.meta));
+  for (const part of [0,1]) {
+    const p = await fromBytes(contactFixtures[key],name,96,part);
+    for (const sample of p.meta.samples) {
+      const i=sample.index, x=(i%full.meta.columns)*full.meta.cellWidth, y=Math.floor(i/full.meta.columns)*full.meta.cellHeight;
+      if (i%2!==part || sample.actualSeconds!==times[i]) throw new Error("Partition timing mismatch: "+name);
+      for (let row=0;row<full.meta.cellHeight;row++) {
+        const begin=((y+row)*full.ppm.width+x)*3;
+        for (let n=begin;n<begin+full.meta.cellWidth*3;n++) {
+          if (p.ppm.pixels[n]!==full.ppm.pixels[n]) throw new Error("Partition image mismatch: "+name);
+        }
+      }
+    }
+  }
+}
+function findBox(view, from, end, name) {
+  for (let pos=from;pos+8<=end;) {
+    const size=view.getUint32(pos);
+    if (size<8 || size>end-pos) throw new Error("Unexpected smoke fixture box");
+    if (String.fromCharCode(...new Uint8Array(view.buffer, pos+4,4))===name) return {start:pos+8,end:pos+size};
+    pos+=size;
+  }
+  throw new Error("Missing smoke fixture box: "+name);
+}
+for (const angle of [0,90,180,270]) for (const mirrored of [false,true]) {
+  if (angle===0 && !mirrored) continue;
+  const bytes=new Uint8Array(input), view=new DataView(bytes.buffer);
+  let box={start:0,end:bytes.length};
+  for (const name of ["moov","trak","tkhd"]) box=findBox(view,box.start,box.end,name);
+  const offset=box.start+(view.getUint8(box.start)===1?52:40);
+  const cos=[1,0,-1,0][angle/90], sin=[0,1,0,-1][angle/90], flip=mirrored?-1:1;
+  const matrix=[flip*cos,-sin,0,flip*sin,cos,0,0,0,16384];
+  matrix.forEach((v,j)=>view.setInt32(offset+4*j,v*65536));
+  const got=await fromBytes(bytes,"display.mp4",160);
+  const w=meta.cellWidth,h=meta.cellHeight, dw=got.meta.cellWidth,dh=got.meta.cellHeight;
+  if (dw!==(sin?h:w) || dh!==(sin?w:h) || got.meta.rotationDegrees!==angle || got.meta.mirrored!==mirrored)
+    throw new Error("Wrong display matrix metadata: "+angle+"/"+mirrored);
+  for(let tile=0;tile<12;tile++) for(let sy=0;sy<h;sy++) for(let sx=0;sx<w;sx++) {
+    let dx=angle===90?sy:angle===180?w-1-sx:angle===270?h-1-sy:sx;
+    const dy=angle===90?w-1-sx:angle===180?h-1-sy:angle===270?sx:sy;
+    if (mirrored) dx=dw-1-dx;
+    const source=3*((Math.floor(tile/4)*h+sy)*ppm.width+(tile%4)*w+sx);
+    const dest=3*((Math.floor(tile/4)*dh+dy)*got.ppm.width+(tile%4)*dw+dx);
+    for(let c=0;c<3;c++) if (ppm.pixels[source+c]!==got.ppm.pixels[dest+c])
+      throw new Error("Display pixels differ: "+angle+"/"+mirrored+" tile "+tile);
+  }
+}
+append("MPEG-TS / MediaRecorder timing, partition parity and eight display transforms verified");
 runner.dispose();
 pass("samples=" + meta.samples.length + "_size=" + ppm.width + "x" + ppm.height + "_partition_parity=12-24-48_ultra=960-840-660");

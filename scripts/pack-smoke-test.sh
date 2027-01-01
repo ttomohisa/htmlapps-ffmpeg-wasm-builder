@@ -68,6 +68,13 @@ while IFS= read -r line || [[ -n "$line" ]]; do
           base64_one_line "/workspace/tests/fixtures/timing-$name.mp4" >> "$OUTPUT"
           printf '"), c => c.charCodeAt(0));\n' >> "$OUTPUT"
         done
+      elif [[ "$PROFILE" == "video-contact-sheet" ]]; then
+        printf 'const contactFixtures = {};\n' >> "$OUTPUT"
+        for name in remux.ts encoded.ts recorder.webm; do
+          printf 'contactFixtures.%s = Uint8Array.from(atob("' "${name%%.*}" >> "$OUTPUT"
+          base64_one_line "/workspace/tests/fixtures/contact-$name" >> "$OUTPUT"
+          printf '"), c => c.charCodeAt(0));\n' >> "$OUTPUT"
+        done
       elif [[ "$PROFILE" == "video-speed-changer" ]]; then
         printf 'const timingFixtures = {};\n' >> "$OUTPUT"
         for name in cfr single filter-vfr-tail; do
