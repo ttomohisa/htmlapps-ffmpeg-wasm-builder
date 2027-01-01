@@ -2,7 +2,7 @@
 
 `video-contact-sheet` is a small browser-oriented FFmpeg runner for generating a visual overview of a video.
 
-It seeks across the full video duration, decodes one frame at each evenly distributed target, converts frames to RGB24 with `libswscale`, and assembles them into one binary PPM (P6) contact sheet. The intended app then draws the PPM to Canvas and exports PNG/JPEG with browser-native APIs.
+It samples across the full video duration, decodes a frame at each evenly distributed target, converts frames to RGB24 with `libswscale`, and assembles them into one binary PPM (P6) contact sheet. The intended app then draws the PPM to Canvas and exports PNG/JPEG with browser-native APIs.
 
 ## Why PPM?
 
@@ -35,11 +35,13 @@ HEVC decoding here is performed by FFmpeg in Wasm; it does not depend on whether
 --partition-index 0                     # optional: 0 (default) or 1, less than partition count
 ```
 
-The JSON metadata contains duration, codec, detected quarter-turn rotation, grid/cell dimensions, and target/actual sample timestamps.
+The JSON metadata contains duration, codec, detected quarter-turn rotation, horizontal reflection (the optional `mirrored` field applies after rotation), grid/cell dimensions, and target/actual sample timestamps.
 
 ## Sampling behavior
 
-Targets are evenly distributed from the beginning to the end of the video. For inter-frame codecs, the runner seeks backward to a keyframe and decodes forward until it reaches the target timestamp. This avoids decoding the entire movie just to obtain a small number of thumbnails.
+Targets are evenly distributed from the beginning to the end of the video. For indexed inputs, the runner seeks backward to a keyframe and decodes forward until it reaches the target timestamp. This avoids decoding the entire movie just to obtain a small number of thumbnails.
+
+MPEG-TS inputs are decoded in one forward pass per worker so the first keyframe and delayed final frames are not lost during seeking. Finite recordings with no declared duration (such as MediaRecorder WebM) first get a packet-only timing pass. Only the selected video stream contributes; when its last packet has no duration, the last observed frame interval is used, or the estimated frame rate for a single frame. The file stays local; no remux or full-file copy is required. Long TS/undated recordings can take longer than indexed files.
 
 The final end target is nudged slightly before EOF to avoid requesting a timestamp beyond the last decodable frame.
 

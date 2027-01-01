@@ -52,7 +52,7 @@ static const char *av_version_info(void) { return "test"; }
 ${parser}
 typedef struct { int width, height, rotation; } AVCodecParameters;
 typedef struct { AVCodecParameters *codecpar; double sar; } AVStream;
-static int normalized_quarter_rotation(const AVCodecParameters *par) { return par->rotation; }
+static int normalized_quarter_rotation(const AVCodecParameters *par, int *mirrored) { *mirrored = 0; return par->rotation; }
 static double effective_sample_aspect_ratio(const AVStream *stream) { return stream->sar; }
 ${geometry}
 static int parse_size(const char *size) {

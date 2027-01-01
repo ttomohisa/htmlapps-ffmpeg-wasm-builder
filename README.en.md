@@ -3,6 +3,8 @@
 > Builder 1.10.3 adds explicit Video Compressor ST/MT runtimes with MP4 and WebM output. The existing Compressor release filename remains the portable ST alias. See [Compressor threading](profiles/video-compressor/README.md#threading-variants-builder-1103).
 
 
+Video Contact Sheet also samples MPEG-TS and finite WebM recordings without stored duration, and honors mirrored video display matrices.
+
 ## Video Speed Changer ST/MT (Builder 1.10.6)
 
 Video Speed Changer now explicitly builds both `dist/video-speed-changer/single-thread/` and `dist/video-speed-changer/multi-thread/`. ST retains portable file:// support; MT requires SharedArrayBuffer and cross-origin isolation. The MT pool/decoder/encoder/lookahead budget is 8/2/4/1, with audio and filter graphs kept single-threaded. The legacy release filename remains a byte-identical ST alias. See [Speed Changer threading](profiles/video-speed-changer/README.md#threading-variants-builder-1106).
